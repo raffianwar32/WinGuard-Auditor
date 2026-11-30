@@ -1,0 +1,11 @@
+﻿__pycache__/
+*.py[cod]
+build/
+dist/
+*.spec
+winguard_data/
+data/
+*.log
+venv/
+.venv/
+.vscode/
