@@ -1,4 +1,4 @@
-﻿name: Build WinGuard Auditor v3 EXE
+name: Build WinGuard Auditor v3 EXE
 
 on:
   push:

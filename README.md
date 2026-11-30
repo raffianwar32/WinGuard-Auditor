@@ -1,4 +1,4 @@
-﻿# WinGuard Auditor v3
+# WinGuard Auditor v3
 
 Alat audit keamanan, *persistence hunting*, monitoring jaringan, audit firewall, audit akun lokal, dan remediasi karantina Windows berbasis GUI (`CustomTkinter`).
 

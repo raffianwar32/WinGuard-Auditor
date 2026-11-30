@@ -1,4 +1,5 @@
 import os
+import sys
 import re
 import csv
 import json
@@ -24,7 +25,7 @@ ctk.set_appearance_mode("Dark")
 ctk.set_default_color_theme("blue")
 
 # ==================== KONFIGURASI & KONSTANTA ====================
-APP_DIR = os.path.dirname(os.path.abspath(__file__))
+APP_DIR = os.path.dirname(sys.executable) if getattr(sys, "frozen", False) else os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = os.path.join(APP_DIR, "winguard_data")
 QUARANTINE_DIR = os.path.join(DATA_DIR, "quarantine")
 BACKUP_DIR = os.path.join(DATA_DIR, "backups")
