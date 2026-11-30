@@ -1,9 +1,10 @@
 import os
-import sys
 import re
+import sys
 import csv
 import json
 import html
+import time
 import uuid
 import shutil
 import ctypes
@@ -25,7 +26,11 @@ ctk.set_appearance_mode("Dark")
 ctk.set_default_color_theme("blue")
 
 # ==================== KONFIGURASI & KONSTANTA ====================
-APP_DIR = os.path.dirname(sys.executable) if getattr(sys, "frozen", False) else os.path.dirname(os.path.abspath(__file__))
+APP_DIR = (
+    os.path.dirname(sys.executable)
+    if getattr(sys, "frozen", False)
+    else os.path.dirname(os.path.abspath(__file__))
+)
 DATA_DIR = os.path.join(APP_DIR, "winguard_data")
 QUARANTINE_DIR = os.path.join(DATA_DIR, "quarantine")
 BACKUP_DIR = os.path.join(DATA_DIR, "backups")
@@ -36,6 +41,8 @@ VT_CACHE_FILE = os.path.join(DATA_DIR, "vt_cache.json")
 
 for _d in (DATA_DIR, QUARANTINE_DIR, BACKUP_DIR):
     os.makedirs(_d, exist_ok=True)
+
+CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 DEFAULT_TRUSTED_PUBLISHERS = [
     "Microsoft Corporation",
@@ -111,9 +118,9 @@ def resolve_binary_path(raw_cmd: str) -> str:
     clean = os.path.expandvars(raw_cmd.strip())
 
     low = clean.lower()
-    if low.startswith(r"\systemroot\\"):
+    if low.startswith("\\systemroot\\"):
         clean = os.path.join(os.environ.get("WINDIR", r"C:\Windows"), clean[12:])
-    elif clean.startswith(r"\??\\"):
+    elif clean.startswith("\\??\\"):
         clean = clean[4:]
 
     # 1. Path diapit tanda kutip: "C:\Program Files\App\app.exe" -arg
@@ -169,11 +176,14 @@ def resolve_shortcut(lnk_path: str) -> str:
 
 def run_ps_json(ps_cmd: str, timeout: int = 35):
     try:
+        full_cmd = "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; " + ps_cmd
         proc = subprocess.run(
-            ["powershell", "-NoProfile", "-Command", ps_cmd],
+            ["powershell", "-NoProfile", "-Command", full_cmd],
             capture_output=True,
             text=True,
-            creationflags=subprocess.CREATE_NO_WINDOW,
+            encoding="utf-8",
+            errors="replace",
+            creationflags=CREATE_NO_WINDOW,
             timeout=timeout,
         )
         raw = proc.stdout.strip()
@@ -187,11 +197,14 @@ def run_ps_json(ps_cmd: str, timeout: int = 35):
 
 def run_ps_cmd(ps_cmd: str, timeout: int = 25) -> tuple[bool, str]:
     try:
+        full_cmd = "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; " + ps_cmd
         proc = subprocess.run(
-            ["powershell", "-NoProfile", "-Command", ps_cmd],
+            ["powershell", "-NoProfile", "-Command", full_cmd],
             capture_output=True,
             text=True,
-            creationflags=subprocess.CREATE_NO_WINDOW,
+            encoding="utf-8",
+            errors="replace",
+            creationflags=CREATE_NO_WINDOW,
             timeout=timeout,
         )
         ok = proc.returncode == 0
@@ -205,7 +218,8 @@ def batch_check_signatures(paths: list[str]) -> dict[str, tuple[str, str]]:
     unique_paths = list({p for p in paths if p and os.path.isfile(p)})
     if not unique_paths:
         return {}
-    ps_script = """
+    ps_script = r"""
+    [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
     $InputPaths = @($input)
     $Out = foreach ($p in $InputPaths) {
         try {
@@ -223,8 +237,10 @@ def batch_check_signatures(paths: list[str]) -> dict[str, tuple[str, str]]:
             ["powershell", "-NoProfile", "-Command", ps_script],
             input="\n".join(unique_paths),
             text=True,
+            encoding="utf-8",
+            errors="replace",
             capture_output=True,
-            creationflags=subprocess.CREATE_NO_WINDOW,
+            creationflags=CREATE_NO_WINDOW,
             timeout=60,
         )
         raw = proc.stdout.strip()
@@ -243,7 +259,11 @@ def extract_file_strings(filepath: str, max_mb: int = 25) -> dict[str, list[str]
     if not filepath or not os.path.isfile(filepath):
         return result
     if os.path.getsize(filepath) > max_mb * 1024 * 1024:
-        return {"urls": [f"File terlalu besar (>{max_mb} MB) untuk ekstraksi cepat."], "ips": [], "paths_cmds": []}
+        return {
+            "urls": [f"File terlalu besar (>{max_mb} MB) untuk ekstraksi cepat."],
+            "ips": [],
+            "paths_cmds": [],
+        }
 
     with open(filepath, "rb") as f:
         data = f.read()
@@ -256,7 +276,10 @@ def extract_file_strings(filepath: str, max_mb: int = 25) -> dict[str, list[str]
         re.IGNORECASE,
     )
     ip_re = re.compile(r"\b(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)\b")
-    path_re = re.compile(r"(C:\\|\.pdb\b|cmd\.exe|powershell|schtasks|AppData|System32|SOFTWARE\\|NamedPipe)", re.IGNORECASE)
+    path_re = re.compile(
+        r"(C:\\|\.pdb\b|cmd\.exe|powershell|schtasks|AppData|System32|SOFTWARE\\|NamedPipe)",
+        re.IGNORECASE,
+    )
 
     for t in tokens:
         if url_re.search(t):
@@ -310,13 +333,11 @@ class WhitelistManager:
         """Memeriksa & menyinkronkan status Trust List Root CA Microsoft (online) + fallback lokal."""
         now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         try:
-            # Cek konektivitas & header Certificate Trust List (CTL) resmi Microsoft
             resp = requests.head(
                 "https://ctldl.windowsupdate.com/msdownload/update/v3/static/trustedr/en/authrootstl.cab",
                 timeout=4,
             )
             if resp.status_code < 400:
-                # Ambil juga daftar publisher resmi yang sudah terverifikasi di TrustedPublisher Windows lokal
                 local_pubs = run_ps_json(
                     "Get-ChildItem Cert:\\LocalMachine\\TrustedPublisher -ErrorAction SilentlyContinue | "
                     "ForEach-Object { ($_.Subject -split ',')[0] -replace '^CN=','' } | Select-Object -Unique | ConvertTo-Json -Compress",
@@ -393,7 +414,13 @@ class QuarantineManager:
 
         norm_target = os.path.abspath(target_path)
         low = norm_target.lower()
-        protected = (r"c:\windows", r"c:\windows\system32", r"c:\program files", r"c:\program files (x86)", r"c:\users")
+        protected = (
+            r"c:\windows",
+            r"c:\windows\system32",
+            r"c:\program files",
+            r"c:\program files (x86)",
+            r"c:\users",
+        )
         if low.rstrip("\\") in protected:
             return False, "Proteksi sistem: Folder inti Windows tidak boleh dikarantina."
 
@@ -413,7 +440,6 @@ class QuarantineManager:
                 else:
                     zf.write(norm_target, arcname=os.path.basename(norm_target))
 
-            # Hapus asli dari lokasi semula setelah aman tersimpan di brankas
             if is_dir:
                 shutil.rmtree(norm_target)
             else:
@@ -478,7 +504,6 @@ class QuarantineManager:
                     shutil.rmtree(target_path)
                     msgs.append(f"Folder dihapus permanen: {target_path}")
                 else:
-                    # Timpa byte nol untuk file <= 30 MB sebelum unlink agar tidak bisa dipulihkan
                     try:
                         sz = os.path.getsize(target_path)
                         if 0 < sz <= 30 * 1024 * 1024:
@@ -640,7 +665,6 @@ class WinGuardAuditorV3(ctk.CTk):
         self.network_entries: list[dict] = []
         self.firewall_profiles: list[dict] = []
         self.firewall_rules: list[dict] = []
-        self.firewall_groups: dict[str, list[dict]] = {}
         self.fw_node_map: dict[str, dict] = {}
         self.users_data: list[dict] = []
         self.hosts_data: list[dict] = []
@@ -1567,7 +1591,7 @@ class WinGuardAuditorV3(ctk.CTk):
         profiles = run_ps_json(
             "Get-NetFirewallProfile | Select-Object Name, Enabled, DefaultInboundAction, DefaultOutboundAction | ConvertTo-Json -Compress"
         )
-        ps_fw = """
+        ps_fw = r"""
         $apps = @{}; Get-NetFirewallApplicationFilter | ForEach-Object { $apps[$_.InstanceID] = $_.Program }
         $ports = @{}; Get-NetFirewallPortFilter | ForEach-Object {
             $proto = $_.Protocol
@@ -1708,7 +1732,7 @@ class WinGuardAuditorV3(ctk.CTk):
         return items
 
     def _scan_event_logs(self) -> list[dict]:
-        ps_ev = """
+        ps_ev = r"""
         $out = @()
         try {
             $evSec = Get-WinEvent -FilterHashtable @{LogName='Security'; Id=4624,4625,4720,4732,1102} -MaxEvents 40 -ErrorAction SilentlyContinue
@@ -1860,7 +1884,6 @@ class WinGuardAuditorV3(ctk.CTk):
             )
 
     def refresh_firewall_tree(self):
-        # Update status banner Domain / Private / Public
         for p in self.firewall_profiles:
             name = p.get("Name", "")
             if name in self.fw_profile_labels:
@@ -2074,7 +2097,6 @@ class WinGuardAuditorV3(ctk.CTk):
             return
 
         def worker():
-            import time
             for idx, e in enumerate(targets, start=1):
                 self._vt_lookup_single(e, key)
                 if idx < len(targets):
@@ -2129,7 +2151,6 @@ class WinGuardAuditorV3(ctk.CTk):
         else:
             messagebox.showwarning("Tidak Bisa Whitelist", "Entri tidak memiliki publisher valid maupun SHA-256.")
             return
-        # Evaluasi ulang risiko langsung
         for item in self.persistence_entries:
             item["risk"], item["reason"] = evaluate_persistence_risk(item, self.wl)
         self.refresh_persistence_table()
@@ -2258,7 +2279,6 @@ class WinGuardAuditorV3(ctk.CTk):
             messagebox.showerror("Sebagian Gagal", "Pastikan menjalankan sebagai Administrator:\n" + "\n".join(failed[:5]))
         else:
             messagebox.showinfo("Berhasil", f"{len(target_rules)} aturan Firewall berhasil diproses ({mode}).")
-            # Refresh Firewall secara cepat
             def _reload_fw():
                 self.firewall_profiles, self.firewall_rules = self._scan_firewall()
                 self.after(0, lambda: (self.refresh_firewall_tree(), self.update_dashboard()))
@@ -2650,4 +2670,3 @@ class WinGuardAuditorV3(ctk.CTk):
 if __name__ == "__main__":
     app = WinGuardAuditorV3()
     app.mainloop()
-    
